@@ -1,27 +1,27 @@
 # Trustless Escrow dApp
 
-This directory is the EVM replacement for the original Java blockchain simulation. It implements a **peer-to-peer ETH escrow service**: a buyer locks funds in a Solidity contract, releases them after delivery, or invokes a time-locked refund. Either party can open a dispute and the configured arbiter can resolve it. This is a strong blockchain use case because the settlement rules and custody of funds are independently verifiable instead of depending on a private server and database administrator.
+A **peer-to-peer ETH escrow dApp** built with Solidity, Hardhat, React, TypeScript, and `viem`: a buyer locks funds in an on-chain escrow contract, releases them after delivery, or invokes a time-locked refund. Either party can open a dispute and the configured arbiter can resolve it, with all settlements paid out via a reentrancy-safe pull-payment withdrawal pattern.
 
 ## Structure
 
 ```text
-web3/
+.
 ├── contracts/Escrow.sol             # Solidity contract with NatSpec and custom errors
+├── contracts/test/                  # Reentrancy test helper contract
 ├── scripts/deploy.ts                # Hardhat local/Sepolia deployment
-├── test/Escrow.ts                   # execution, authorization, expiry, dispute tests
-├── frontend/src/App.tsx             # wallet, reads, writes, transaction lifecycle
-├── frontend/src/contract.ts         # ABI and VITE_ESCROW_ADDRESS configuration
-├── frontend/src/styles.css          # responsive UI
-├── hardhat.config.ts
-└── IEEE_REPORT.md                   # five-page-ready technical report draft
+├── scripts/smoke.ts                 # End-to-end local EVM transaction smoke test
+├── test/Escrow.ts                   # Hardhat unit tests (release, refund, dispute, reentrancy)
+├── frontend/src/App.tsx             # React UI, MetaMask wallet, viem reads/writes, tx states
+├── frontend/src/contract.ts         # Typed ABI, custom errors, VITE_ESCROW_ADDRESS
+├── frontend/src/styles.css          # Responsive dark UI
+└── hardhat.config.ts
 ```
 
 ## Local setup
 
-Requirements: Node.js 20+, MetaMask, and optionally Java 17/PostgreSQL for the legacy prototype.
+Requirements: Node.js 20+ and MetaMask.
 
 ```powershell
-cd web3
 npm install
 npx hardhat compile
 npm test
@@ -60,7 +60,7 @@ If MetaMask is connected to a different chain, or if the configured address has 
 
 ### Automated local funding smoke test
 
-With the Hardhat node still running, execute this from `web3` in a second terminal:
+With the Hardhat node still running, execute this from the repository root in a second terminal:
 
 ```powershell
 npm run deploy:local
@@ -97,7 +97,6 @@ The local node resets when it is restarted, so deal IDs and balances are only fo
 The smoke test above runs the flows automatically. To call the contract one transaction at a time, keep the Hardhat node running and open a second PowerShell terminal:
 
 ```powershell
-cd C:\Users\anvsm\Documents\Sem1-Year4\Current_Topics_Blockchain\dApp2\simple-blockchain\web3
 npm run deploy:local
 npx hardhat console --network localhost
 ```
@@ -186,11 +185,11 @@ Each transaction prints its hash and gas used. Exit the console with `Ctrl+C`, t
 
 1. Start the node, deploy the contract, and run `npm run frontend:dev`.
 2. Open the Vite URL, usually `http://localhost:5173`.
-3. In MetaMask, select **Localhost 8545**, chain ID `31337`, and import two accounts from the Hardhat node output.
-4. Connect the first account as the buyer. Use the second account as the seller.
-5. Enter the seller address, an amount such as `0.01`, an expiry such as `1` hour, and an optional order reference.
+3. In MetaMask, select **Localhost 8545**, chain ID `31337`, and import accounts `#0` (Arbiter/Owner), `#1` (Buyer), and `#2` (Seller) from the Hardhat node output.
+4. Connect Account `#1` as the buyer and use Account `#2` as the seller.
+5. Enter the seller address, an amount such as `0.1`, an expiry such as `1` hour, and an optional order reference.
 6. Click **Fund escrow** and approve the contract transaction in MetaMask. Confirm that the transaction state changes from `Prompting Signature` to `Pending on-chain` and then `Confirmed`.
-7. The new deal appears under **Deals**. As the buyer, click **Release**; switch MetaMask to the seller account and click **Withdraw credit**.
+7. The new deal appears under **Deals**. As the buyer, click **Release** (or **Dispute**, then switch to Account `#0` as the **Arbiter** to resolve it); switch MetaMask to the credited party's account, confirm the live **Withdrawable balance**, and click **Withdraw credit**.
 
 Every funding is a contract call to `createDeal`, not a plain ETH transfer. If MetaMask shows a plain transfer or the UI reports `UnrecognizedContract`, check that the selected chain is `31337`, the address in `frontend/.env` matches the latest deployment, and Vite was restarted after deployment.
 
@@ -223,5 +222,3 @@ Set `VITE_ESCROW_ADDRESS` to the resulting address before building the frontend.
 - Only the buyer releases/refunds, only parties dispute, and only the arbiter resolves.
 - No arbitrary external calls, delegatecalls, upgrade proxy, or hidden fee path is present.
 - The contract does not claim physical delivery is true; dispute arbitration remains an explicit trust boundary.
-
-The original Java/Spring dashboard remains in the parent project as a historical distributed-systems simulation. The `web3/` workspace is the submission implementation for the stated Solidity, EVM, frontend, and report requirements.
