@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  createPublicClient, createWalletClient, custom, formatEther, http,
+  createPublicClient, createWalletClient, custom, fallback, formatEther, http,
   getAddress, isAddress, parseEther, type Address, type Hash
 } from "viem";
 import { sepolia } from "viem/chains";
-import { contractAddress, escrowAbi } from "./contract";
+import { escrowAbi, getContractAddress, SEPOLIA_RPC_URLS } from "./contract";
 
 type TxState = "Idle" | "Prompting Signature" | "Pending on-chain" | "Confirmed" | "Failed";
 type Deal = {
@@ -24,6 +24,22 @@ const hardhatLocal = {
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: { default: { http: ["http://127.0.0.1:8545"] } },
   testnet: true
+} as const;
+
+const NETWORK_PARAMS = {
+  31337: {
+    chainId: "0x7a69",
+    chainName: "Hardhat Localhost 8545",
+    nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: ["http://127.0.0.1:8545"]
+  },
+  11155111: {
+    chainId: "0xaa36a7",
+    chainName: "Ethereum Sepolia",
+    nativeCurrency: { name: "Sepolia Ether", symbol: "ETH", decimals: 18 },
+    rpcUrls: ["https://ethereum-sepolia-rpc.publicnode.com"],
+    blockExplorerUrls: ["https://sepolia.etherscan.io"]
+  }
 } as const;
 
 function getProvider(): Eip1193Provider | undefined {
@@ -83,45 +99,58 @@ export default function App() {
   const [description, setDescription] = useState("");
 
   const correctNetwork = chainId === 31337 || chainId === 11155111;
+  const activeContractAddress = getContractAddress(chainId);
   const isBusy = txState === "Prompting Signature" || txState === "Pending on-chain";
   const isConnectedArbiter = Boolean(
     account && arbiterAddress && account.toLowerCase() === arbiterAddress.toLowerCase()
   );
 
   const chain = chainId === 31337 ? hardhatLocal : sepolia;
-  const publicClient = useMemo(
-    () =>
-      createPublicClient({
-        chain,
-        transport: http(chain.id === 11155111 ? import.meta.env.VITE_SEPOLIA_RPC_URL || undefined : undefined)
-      }),
-    [chain]
-  );
+  const publicClient = useMemo(() => {
+    if (chain.id === 31337) {
+      return createPublicClient({ chain: hardhatLocal, transport: http() });
+    }
+    const provider = getProvider();
+    const transports = [
+      ...SEPOLIA_RPC_URLS.map((url) => http(url)),
+      ...(provider ? [custom(provider)] : [])
+    ];
+    return createPublicClient({
+      chain: sepolia,
+      transport: fallback(transports)
+    });
+  }, [chain]);
 
   const ensureContract = useCallback(async () => {
-    if (!contractAddress) {
-      throw new Error("Set VITE_ESCROW_ADDRESS in frontend/.env and restart Vite.");
+    if (!activeContractAddress) {
+      if (chainId === 11155111) {
+        throw new Error(
+          "Connected to Sepolia (11155111). Run npm run deploy:sepolia in web3/ to deploy Escrow and set VITE_SEPOLIA_ESCROW_ADDRESS."
+        );
+      }
+      throw new Error("Set VITE_LOCAL_ESCROW_ADDRESS or VITE_ESCROW_ADDRESS in frontend/.env and restart Vite.");
     }
-    const code = await publicClient.getBytecode({ address: contractAddress });
+    const code = await publicClient.getBytecode({ address: activeContractAddress });
     if (!code || code === "0x") {
       throw new Error("No bytecode at the configured Escrow address (UnrecognizedContract).");
     }
-  }, [publicClient]);
+    return activeContractAddress;
+  }, [activeContractAddress, chainId, publicClient]);
 
   const loadState = useCallback(async () => {
-    if (!contractAddress || !chainId || (chainId !== 31337 && chainId !== 11155111)) {
+    if (!chainId || (chainId !== 31337 && chainId !== 11155111)) {
       setDeals([]);
       setWithdrawableBalance(0n);
       setArbiterAddress(undefined);
       return;
     }
-    await ensureContract();
+    const targetAddress = await ensureContract();
     const [count, contractArbiter, credit] = await Promise.all([
-      publicClient.readContract({ address: contractAddress, abi: escrowAbi, functionName: "dealCount" }),
-      publicClient.readContract({ address: contractAddress, abi: escrowAbi, functionName: "arbiter" }),
+      publicClient.readContract({ address: targetAddress, abi: escrowAbi, functionName: "dealCount" }),
+      publicClient.readContract({ address: targetAddress, abi: escrowAbi, functionName: "arbiter" }),
       account
         ? publicClient.readContract({
-            address: contractAddress,
+            address: targetAddress,
             abi: escrowAbi,
             functionName: "withdrawable",
             args: [account]
@@ -131,7 +160,7 @@ export default function App() {
     const values = await Promise.all(
       Array.from({ length: Number(count) }, (_, i) =>
         publicClient
-          .readContract({ address: contractAddress, abi: escrowAbi, functionName: "getDeal", args: [BigInt(i)] })
+          .readContract({ address: targetAddress, abi: escrowAbi, functionName: "getDeal", args: [BigInt(i)] })
           .then((deal) => ({
             id: BigInt(i),
             buyer: deal.buyer,
@@ -170,6 +199,37 @@ export default function App() {
     }
   }
 
+  async function switchNetwork(targetChainId: 31337 | 11155111) {
+    const provider = getProvider();
+    if (!provider) {
+      setNotice("Install MetaMask or another EVM wallet to switch networks.");
+      return;
+    }
+    const params = NETWORK_PARAMS[targetChainId];
+    try {
+      setNotice("");
+      await provider.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: params.chainId }]
+      });
+    } catch (error) {
+      const code = (error as { code?: number })?.code;
+      if (code === 4902) {
+        try {
+          await provider.request({
+            method: "wallet_addEthereumChain",
+            params: [params]
+          });
+          return;
+        } catch (addErr) {
+          setNotice(errorMessage(addErr));
+          return;
+        }
+      }
+      setNotice(errorMessage(error));
+    }
+  }
+
   async function sendTransaction(action: () => Promise<Hash>): Promise<boolean> {
     try {
       setNotice("");
@@ -193,8 +253,8 @@ export default function App() {
   }
 
   async function prepareWalletWrite() {
-    if (!account || !contractAddress) {
-      throw new Error("Connect your wallet and configure VITE_ESCROW_ADDRESS first.");
+    if (!account) {
+      throw new Error("Connect your wallet first.");
     }
     if (!correctNetwork) {
       throw new Error("Switch MetaMask to Hardhat Localhost (31337) or Sepolia (11155111).");
@@ -203,10 +263,10 @@ export default function App() {
     if (!provider) {
       throw new Error("Install MetaMask or another EVM wallet before sending a transaction.");
     }
-    await ensureContract();
+    const targetAddress = await ensureContract();
     const wallet = createWalletClient({ account, chain, transport: custom(provider) });
     const nonce = await getLocalNonce();
-    return { wallet, account, nonce };
+    return { wallet, account, nonce, targetAddress };
   }
 
   async function createDeal(event: React.FormEvent) {
@@ -218,12 +278,12 @@ export default function App() {
       const parsedHours = Number(hours);
       if (value === 0n) throw new Error("InvalidAmount");
       if (!Number.isFinite(parsedHours) || parsedHours <= 0) throw new Error("InvalidExpiry");
-      const { wallet, account: signer, nonce } = await prepareWalletWrite();
+      const { wallet, account: signer, nonce, targetAddress } = await prepareWalletWrite();
       if (getAddress(seller) === getAddress(signer)) throw new Error("CannotSelfDeal");
       const expiry = BigInt(Math.floor(Date.now() / 1000) + Math.floor(parsedHours * 3600));
       const { request } = await publicClient.simulateContract({
         account: signer,
-        address: contractAddress,
+        address: targetAddress,
         abi: escrowAbi,
         functionName: "createDeal",
         args: [getAddress(seller), expiry, description],
@@ -245,10 +305,10 @@ export default function App() {
   async function act(name: "release" | "dispute" | "refundAfterExpiry", id: bigint) {
     if (isBusy) return;
     try {
-      const { wallet, account: signer, nonce } = await prepareWalletWrite();
+      const { wallet, account: signer, nonce, targetAddress } = await prepareWalletWrite();
       const { request } = await publicClient.simulateContract({
         account: signer,
-        address: contractAddress,
+        address: targetAddress,
         abi: escrowAbi,
         functionName: name,
         args: [id]
@@ -265,10 +325,10 @@ export default function App() {
   async function resolve(id: bigint, sellerPaid: boolean) {
     if (isBusy) return;
     try {
-      const { wallet, account: signer, nonce } = await prepareWalletWrite();
+      const { wallet, account: signer, nonce, targetAddress } = await prepareWalletWrite();
       const { request } = await publicClient.simulateContract({
         account: signer,
-        address: contractAddress,
+        address: targetAddress,
         abi: escrowAbi,
         functionName: "resolveDispute",
         args: [id, sellerPaid]
@@ -285,10 +345,10 @@ export default function App() {
   async function withdraw() {
     if (isBusy) return;
     try {
-      const { wallet, account: signer, nonce } = await prepareWalletWrite();
+      const { wallet, account: signer, nonce, targetAddress } = await prepareWalletWrite();
       const { request } = await publicClient.simulateContract({
         account: signer,
-        address: contractAddress,
+        address: targetAddress,
         abi: escrowAbi,
         functionName: "withdraw"
       });
@@ -329,6 +389,7 @@ export default function App() {
       setChainId(Number.parseInt(String(id), 16));
       setTxHash(undefined);
       setTxState("Idle");
+      setNotice("");
     };
     provider.on?.("accountsChanged", onAccounts);
     provider.on?.("chainChanged", onChain);
@@ -346,8 +407,22 @@ export default function App() {
       setArbiterAddress(undefined);
       return;
     }
-    loadState().catch((error) => setNotice(errorMessage(error)));
+    loadState().catch((error) => {
+      setDeals([]);
+      setWithdrawableBalance(0n);
+      setArbiterAddress(undefined);
+      setNotice(errorMessage(error));
+    });
   }, [chainId, correctNetwork, loadState]);
+
+  const networkLabel =
+    chainId === 11155111
+      ? "Sepolia (11155111)"
+      : chainId === 31337
+      ? "Localhost (31337)"
+      : chainId
+      ? `Chain ${chainId}`
+      : "No chain detected";
 
   return (
     <main>
@@ -357,12 +432,30 @@ export default function App() {
           <h1>Trustless settlement.</h1>
           <p className="subtitle">Lock ETH until delivery, release it transparently, or let an arbiter resolve a dispute.</p>
         </div>
-        <button onClick={connect}>{account ? shorten(account) : "Connect wallet"}</button>
+        <div className="header-actions">
+          <button className="small" onClick={() => switchNetwork(11155111)} disabled={chainId === 11155111 || isBusy}>
+            Sepolia
+          </button>
+          <button className="small" onClick={() => switchNetwork(31337)} disabled={chainId === 31337 || isBusy}>
+            Localhost
+          </button>
+          <button onClick={connect}>{account ? shorten(account) : "Connect wallet"}</button>
+        </div>
       </header>
       <section className="status">
         <span className={account ? "ok" : "warn"}>{account ? "● Wallet connected" : "● Wallet disconnected"}</span>
-        <span>{chainId ? `Chain ${chainId}` : "No chain detected"}</span>
+        <span>{networkLabel}</span>
         <span className={correctNetwork ? "ok" : "warn"}>{correctNetwork ? "Network supported" : "Use Localhost or Sepolia"}</span>
+        {activeContractAddress &&
+          (chainId === 11155111 ? (
+            <a href={`https://sepolia.etherscan.io/address/${activeContractAddress}`} target="_blank" rel="noreferrer">
+              Contract {shorten(activeContractAddress)} ↗
+            </a>
+          ) : (
+            <span className="tx-hash" title={activeContractAddress}>
+              Contract {shorten(activeContractAddress)}
+            </span>
+          ))}
         {isConnectedArbiter && <span className="role-pill">Arbiter</span>}
         <span className={txStateClass(txState)}>Transaction: {txState}</span>
         {txHash &&
@@ -399,7 +492,7 @@ export default function App() {
             Order reference
             <input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="IPFS CID, invoice, or delivery note" />
           </label>
-          <button className="primary" disabled={!account || !correctNetwork || !contractAddress || isBusy}>
+          <button className="primary" disabled={!account || !correctNetwork || !activeContractAddress || isBusy}>
             {isBusy ? "Processing..." : "Fund escrow"}
           </button>
         </form>
@@ -474,7 +567,10 @@ export default function App() {
           <p className="balance">{formatEther(withdrawableBalance)} ETH</p>
           <p className="muted">Payments use pull withdrawals to avoid external-call risks during deal settlement.</p>
         </div>
-        <button onClick={withdraw} disabled={!account || !correctNetwork || !contractAddress || withdrawableBalance === 0n || isBusy}>
+        <button
+          onClick={withdraw}
+          disabled={!account || !correctNetwork || !activeContractAddress || withdrawableBalance === 0n || isBusy}
+        >
           {isBusy ? "Processing..." : "Withdraw credit"}
         </button>
       </section>

@@ -1,224 +1,112 @@
-# Trustless Escrow dApp
+# Trustless P2P Escrow dApp
 
-A **peer-to-peer ETH escrow dApp** built with Solidity, Hardhat, React, TypeScript, and `viem`: a buyer locks funds in an on-chain escrow contract, releases them after delivery, or invokes a time-locked refund. Either party can open a dispute and the configured arbiter can resolve it, with all settlements paid out via a reentrancy-safe pull-payment withdrawal pattern.
+A non-custodial **peer-to-peer ETH escrow dApp** built with Solidity (`Escrow.sol`), Hardhat, OpenZeppelin v5 (`Ownable`, `ReentrancyGuard`), React 18, TypeScript, and `viem` v2.
 
-## Structure
+A buyer locks ETH in the smart contract, releases payment after delivery, or reclaims funds after the expiry window. Either party can open a dispute, and the configured arbiter resolves it. All payouts use the pull-payment `withdraw()` pattern to mitigate reentrancy and receiver-fallback DoS risks.
 
-```text
-.
-├── contracts/Escrow.sol             # Solidity contract with NatSpec and custom errors
-├── contracts/test/                  # Reentrancy test helper contract
-├── scripts/deploy.ts                # Hardhat local/Sepolia deployment
-├── scripts/smoke.ts                 # End-to-end local EVM transaction smoke test
-├── test/Escrow.ts                   # Hardhat unit tests (release, refund, dispute, reentrancy)
-├── frontend/src/App.tsx             # React UI, MetaMask wallet, viem reads/writes, tx states
-├── frontend/src/contract.ts         # Typed ABI, custom errors, VITE_ESCROW_ADDRESS
-├── frontend/src/styles.css          # Responsive dark UI
-└── hardhat.config.ts
-```
+## Live Ethereum Sepolia Deployment
 
-## Local setup
+- **Network:** Ethereum Sepolia (`Chain ID 11155111`)
+- **Contract Address:** `0x9F837207A12f769b2c14F26dd6C06E8f4D52BF2b`
+- **Etherscan:** https://sepolia.etherscan.io/address/0x9F837207A12f769b2c14F26dd6C06E8f4D52BF2b
 
-Requirements: Node.js 20+ and MetaMask.
+## Quick Test on Live Sepolia (MetaMask — Zero Backend Setup)
 
-```powershell
-npm install
-npx hardhat compile
-npm test
-```
+The frontend is pre-configured with the live Sepolia contract address and resilient public Sepolia RPC fallbacks (`ethereum-sepolia-rpc.publicnode.com`, `sepolia.drpc.org`, plus MetaMask). Anyone can test live with MetaMask right away:
 
-In terminal 1, start a local EVM:
-
-```powershell
-npx hardhat node
-```
-
-In terminal 2, deploy:
-
-```powershell
-npm run deploy:local
-```
-
-`npm run deploy:local` writes the deployed address to `frontend/.env` automatically. If you deploy manually, copy the address to `frontend/.env`:
-
-```text
-VITE_ESCROW_ADDRESS=0x...
-VITE_CHAIN_ID=31337
-```
-
-Then:
-
-```powershell
-cd frontend
+```bash
+git clone https://github.com/CieLoop/Escrow-Smart-Contract.git
+cd Escrow-Smart-Contract/frontend
 npm install
 npm run dev
 ```
 
-Add the Hardhat network to MetaMask (`http://127.0.0.1:8545`, chain ID `31337`) and import a test account printed by Hardhat. Never use those private keys outside a local test network.
+1. Open `http://localhost:5173` in a browser with MetaMask installed.
+2. Click **Connect wallet**, then click **Sepolia** in the top-right header (uses EIP-3326 / EIP-3085 to switch or add Sepolia automatically).
+3. Ensure your MetaMask Sepolia account holds a small amount of free Sepolia testnet ETH.
+4. Create a deal (e.g., `0.001 ETH`, `1` hour expiry), watch the live transaction status (`Prompting Signature` → `Pending on-chain` → `Confirmed`) with clickable **View on Etherscan** links, then test **Release**, **Dispute**, **Refund after expiry**, and **Withdraw credit**.
 
-If MetaMask is connected to a different chain, or if the configured address has no contract bytecode on the selected chain, the frontend will stop before sending and report that the contract must be deployed for that network.
+## Repository Structure
 
-### Automated local funding smoke test
+```text
+Escrow-Smart-Contract/
+├── contracts/
+│   ├── Escrow.sol                        # Solidity ^0.8.20 P2P escrow contract
+│   └── test/ReentrancyReceiver.sol       # Adversarial reentrancy test helper
+├── scripts/
+│   ├── deploy.ts                         # Multi-network Hardhat/Sepolia deployment
+│   ├── smoke.ts                          # Local EVM 3-flow smoke test
+│   └── smoke-sepolia.ts                  # Live Sepolia RPC & contract verification
+├── test/Escrow.ts                        # 11 Hardhat unit & security tests
+├── frontend/
+│   ├── src/App.tsx                       # Wallet, network switcher, tx lifecycle UI
+│   ├── src/contract.ts                   # Typed viem ABI & per-network addresses
+│   ├── src/styles.css                    # Responsive dark UI
+│   └── .env.example                      # Optional frontend overrides
+├── Architecture_diagram.png              # System architecture diagram
+├── SmartContract_state_flow_diagram.png  # Deal state transition diagram
+├── hardhat.config.ts
+└── .env.example
+```
 
-With the Hardhat node still running, execute this from the repository root in a second terminal:
+## Local Hardhat Testing (Chain ID `31337`)
 
-```powershell
+Requirements: Node.js 20+ and MetaMask.
+
+### 1. Install, compile, and run unit tests
+
+```bash
+npm install
+npm run compile
+npm test
+```
+
+All 11 tests in `test/Escrow.ts` cover deal creation/release/pull withdrawal, input/role validation (`InvalidAddress`, `CannotSelfDeal`, `InvalidAmount`, `InvalidExpiry`, `DealNotFound`, `NotBuyer`, `NotArbiter`, `NoCredit`), disputes & arbiter resolution, owner-only `setArbiter`, time-locked expiry refunds, terminal-state replay prevention, and reentrancy attack neutralization.
+
+### 2. Start local Hardhat EVM & deploy
+
+Terminal 1:
+```bash
+npm run node
+```
+
+Terminal 2:
+```bash
 npm run deploy:local
 npm run smoke:local
 ```
 
-The smoke test sends real transactions to the local EVM and verifies three complete flows:
+`npm run deploy:local` deploys `Escrow.sol` on `http://127.0.0.1:8545` (Chain ID `31337`) and automatically writes `VITE_LOCAL_ESCROW_ADDRESS` into `frontend/.env` without overwriting your Sepolia address. `npm run smoke:local` exercises full release, expiry-refund, and dispute flows on the local node.
 
-1. **Release:** buyer funds deal 0 with `0.25 ETH`, releases it, and the seller withdraws.
-2. **Refund:** buyer funds deal 1 with `0.10 ETH`, the test advances local time past expiry, refunds it, and the buyer withdraws.
-3. **Dispute:** buyer funds deal 2 with `0.05 ETH`, seller opens a dispute, the owner/arbiter resolves it for the seller, and the seller withdraws.
+### 3. Run the frontend locally
 
-Expected output:
-
-```text
-Network: 31337
-Escrow: 0x...
-release/createDeal: 0x... (gas ...)
-release/release: 0x... (gas ...)
-release/withdraw: 0x... (gas ...)
-PASS release: deal 0 status=1 amount=0.25 ETH
-...
-PASS refund: deal 1 status=2 amount=0.10 ETH
-...
-PASS dispute: deal 2 status=4 amount=0.05 ETH
+Terminal 3:
+```bash
+npm run frontend:dev
 ```
 
-The transaction lines expose the real local-EVM hashes and gas used for each contract call. Status values are the Solidity enum values: `1 = RELEASED`, `2 = REFUNDED`, and `4 = RESOLVED`.
+In MetaMask, click **Localhost** in the top-right header (or add `http://127.0.0.1:8545`, Chain ID `31337`), import two or three test accounts printed by `npm run node` (Account #0 is Owner/Arbiter; use #1 as Buyer and #2 as Seller), and interact with the UI. Never use Hardhat test keys on real networks.
 
-The local node resets when it is restarted, so deal IDs and balances are only for that node session.
+## Deploying Your Own Instance to Sepolia
 
-### Manual terminal transaction test
+1. Copy `.env.example` to `.env` (gitignored) and set `DEPLOYER_PRIVATE_KEY` to a **testnet-only** wallet funded with ~0.01 Sepolia ETH:
+   ```text
+   SEPOLIA_RPC_URL=https://ethereum-sepolia-rpc.publicnode.com
+   DEPLOYER_PRIVATE_KEY=0x...
+   ETHERSCAN_API_KEY=optional
+   ```
+2. Verify live RPC & balance, then deploy:
+   ```bash
+   npm run smoke:sepolia
+   npm run deploy:sepolia
+   npm run smoke:sepolia
+   ```
+   `deploy:sepolia` automatically updates `VITE_SEPOLIA_ESCROW_ADDRESS` in `frontend/.env` and prints the Sepolia Etherscan address and `npx hardhat verify` command.
 
-The smoke test above runs the flows automatically. To call the contract one transaction at a time, keep the Hardhat node running and open a second PowerShell terminal:
+## Security Design
 
-```powershell
-npm run deploy:local
-npx hardhat console --network localhost
-```
-
-Inside the Hardhat console, load the local accounts and deployed contract:
-
-```javascript
-const [owner, buyer, seller] = await ethers.getSigners()
-const deployment = require("./deployment.json")
-const escrow = await ethers.getContractAt("Escrow", deployment.address)
-```
-
-#### Create and inspect a deal
-
-```javascript
-const now = BigInt((await ethers.provider.getBlock("latest")).timestamp)
-const tx = await escrow.connect(buyer).createDeal(
-  seller.address,
-  now + 3600n,
-  "manual-terminal-test",
-  { value: ethers.parseEther("0.10") }
-)
-const receipt = await tx.wait()
-console.log(tx.hash, receipt.gasUsed.toString())
-console.log(await escrow.getDeal(0))
-```
-
-#### Release and withdraw
-
-```javascript
-const releaseTx = await escrow.connect(buyer).release(0)
-console.log(releaseTx.hash, (await releaseTx.wait()).gasUsed.toString())
-console.log((await escrow.withdrawable(seller.address)).toString())
-
-const withdrawTx = await escrow.connect(seller).withdraw()
-console.log(withdrawTx.hash, (await withdrawTx.wait()).gasUsed.toString())
-console.log(await escrow.getDeal(0))
-```
-
-#### Refund after expiry
-
-```javascript
-const refundTx = await escrow.connect(buyer).createDeal(
-  seller.address,
-  now + 60n,
-  "manual-refund-test",
-  { value: ethers.parseEther("0.05") }
-)
-await refundTx.wait()
-await ethers.provider.send("evm_increaseTime", [61])
-await ethers.provider.send("evm_mine", [])
-
-const refund = await escrow.connect(buyer).refundAfterExpiry(1)
-console.log(refund.hash, (await refund.wait()).gasUsed.toString())
-console.log(await escrow.getDeal(1))
-```
-
-#### Dispute and arbiter resolution
-
-```javascript
-const disputeTx = await escrow.connect(buyer).createDeal(
-  seller.address,
-  now + 3600n,
-  "manual-dispute-test",
-  { value: ethers.parseEther("0.05") }
-)
-await disputeTx.wait()
-await (await escrow.connect(seller).dispute(2)).wait()
-
-const resolve = await escrow.connect(owner).resolveDispute(2, true)
-console.log(resolve.hash, (await resolve.wait()).gasUsed.toString())
-console.log(await escrow.getDeal(2))
-```
-
-Expected final status values are:
-
-```text
-1 = RELEASED
-2 = REFUNDED
-4 = RESOLVED
-```
-
-Each transaction prints its hash and gas used. Exit the console with `Ctrl+C`, then stop the local node with `Ctrl+C` in the first terminal.
-
-### Manual frontend funding test
-
-1. Start the node, deploy the contract, and run `npm run frontend:dev`.
-2. Open the Vite URL, usually `http://localhost:5173`.
-3. In MetaMask, select **Localhost 8545**, chain ID `31337`, and import accounts `#0` (Arbiter/Owner), `#1` (Buyer), and `#2` (Seller) from the Hardhat node output.
-4. Connect Account `#1` as the buyer and use Account `#2` as the seller.
-5. Enter the seller address, an amount such as `0.1`, an expiry such as `1` hour, and an optional order reference.
-6. Click **Fund escrow** and approve the contract transaction in MetaMask. Confirm that the transaction state changes from `Prompting Signature` to `Pending on-chain` and then `Confirmed`.
-7. The new deal appears under **Deals**. As the buyer, click **Release** (or **Dispute**, then switch to Account `#0` as the **Arbiter** to resolve it); switch MetaMask to the credited party's account, confirm the live **Withdrawable balance**, and click **Withdraw credit**.
-
-Every funding is a contract call to `createDeal`, not a plain ETH transfer. If MetaMask shows a plain transfer or the UI reports `UnrecognizedContract`, check that the selected chain is `31337`, the address in `frontend/.env` matches the latest deployment, and Vite was restarted after deployment.
-
-### Useful transaction checks
-
-Use the local node's JSON-RPC endpoint to inspect the configured contract:
-
-```powershell
-$body = @{ jsonrpc = "2.0"; id = 1; method = "eth_getCode"; params = @((Get-Content frontend\.env | Select-String "VITE_ESCROW_ADDRESS").ToString().Split("=")[1], "latest") } | ConvertTo-Json -Compress
-Invoke-RestMethod -Uri "http://127.0.0.1:8545" -Method Post -ContentType "application/json" -Body $body
-```
-
-The response must contain bytecode other than `0x`. A response of `0x` means the frontend is pointed at an address where no contract is deployed.
-
-## Sepolia deployment
-
-Copy `.env.example` to `.env`, set a Sepolia RPC URL and a testnet-only deployer key funded with Sepolia ETH, then run:
-
-```powershell
-npm run deploy:sepolia
-```
-
-Set `VITE_ESCROW_ADDRESS` to the resulting address before building the frontend. The deployer is both owner and arbiter for demonstration; production governance should use a multisig or a dedicated dispute service.
-
-## Security design
-
-- Solidity `^0.8.20` checked arithmetic, OpenZeppelin `Ownable`, and `ReentrancyGuard`.
-- Custom errors and indexed events make failures and off-chain indexing explicit.
-- State changes occur before value transfer; settlement uses a pull-payment `withdraw`.
-- Only the buyer releases/refunds, only parties dispute, and only the arbiter resolves.
-- No arbitrary external calls, delegatecalls, upgrade proxy, or hidden fee path is present.
-- The contract does not claim physical delivery is true; dispute arbitration remains an explicit trust boundary.
+- Solidity `^0.8.20` (compiled `0.8.24`, optimizer `runs: 200`) with native checked arithmetic.
+- OpenZeppelin v5 `Ownable` and `ReentrancyGuard`.
+- Pull-payment `withdraw()` obeying Checks-Effects-Interactions (CEI) before low-level ETH `.call`.
+- On-chain role enforcement (`NotBuyer`, `onlyArbiter`, buyer/seller dispute check, `onlyOwner` on `setArbiter`) plus 11 custom errors and 7 indexed events.
+- Frontend three-layer protection: client validation, pre-flight `simulateContract()` revert decoding, `getBytecode()` safety check, and wallet rejection / reverted-receipt handling.

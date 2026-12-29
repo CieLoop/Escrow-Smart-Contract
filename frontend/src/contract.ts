@@ -1,3 +1,5 @@
+import { isAddress, type Address } from "viem";
+
 export const escrowAbi = [
   {
     type: "function",
@@ -102,4 +104,43 @@ export const escrowAbi = [
   { type: "error", name: "CannotSelfDeal", inputs: [] }
 ] as const;
 
-export const contractAddress = (import.meta.env.VITE_ESCROW_ADDRESS || "") as `0x${string}`;
+const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
+const DEFAULT_SEPOLIA_ADDRESS = "0x9F837207A12f769b2c14F26dd6C06E8f4D52BF2b" as Address;
+
+function normalizeAddress(value?: string): Address | undefined {
+  const trimmed = (value || "").trim();
+  if (!trimmed || trimmed.toLowerCase() === ZERO_ADDRESS || !isAddress(trimmed)) {
+    return undefined;
+  }
+  return trimmed as Address;
+}
+
+const defaultAddress = normalizeAddress(import.meta.env.VITE_ESCROW_ADDRESS);
+const defaultChainId = (import.meta.env.VITE_CHAIN_ID || "").trim();
+
+export const localContractAddress =
+  normalizeAddress(import.meta.env.VITE_LOCAL_ESCROW_ADDRESS) ||
+  (defaultChainId !== "11155111" ? defaultAddress : undefined);
+
+export const sepoliaContractAddress =
+  normalizeAddress(import.meta.env.VITE_SEPOLIA_ESCROW_ADDRESS) ||
+  (defaultChainId === "11155111" ? defaultAddress : undefined) ||
+  DEFAULT_SEPOLIA_ADDRESS;
+
+export const contractAddress = (defaultAddress || "") as `0x${string}`;
+
+export function getContractAddress(chainId?: number): Address | undefined {
+  if (chainId === 31337) return localContractAddress;
+  if (chainId === 11155111) return sepoliaContractAddress;
+  return undefined;
+}
+
+export const SEPOLIA_RPC_URLS = Array.from(
+  new Set(
+    [
+      (import.meta.env.VITE_SEPOLIA_RPC_URL || "").trim(),
+      "https://ethereum-sepolia-rpc.publicnode.com",
+      "https://sepolia.drpc.org"
+    ].filter(Boolean)
+  )
+);
